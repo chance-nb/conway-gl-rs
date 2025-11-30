@@ -1,6 +1,5 @@
 in vec3 position;
 in vec2 uv;
-uniform uvec2 texture_size;
 out vec2 uv_frag;
 
 void main() {

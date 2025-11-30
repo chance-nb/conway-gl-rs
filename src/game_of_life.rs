@@ -91,14 +91,14 @@ struct LoadSaveState {
     last_saved_file: Option<PathBuf>,
 }
 
-struct GridSize {
+struct CellGridSize {
     current: Vector2<u32>,
     configured: Vector2<u32>,
 }
-impl GridSize {
+impl CellGridSize {
     const DEFAULT_SIZE: Vector2<u32> = vec2(100, 100);
 }
-impl Default for GridSize {
+impl Default for CellGridSize {
     fn default() -> Self {
         Self {
             current: Self::DEFAULT_SIZE,
@@ -127,7 +127,7 @@ impl Assets {
         let zoom_program = Program::from_source(
             context,
             include_str!("zoom.vert"),
-            include_str!("sample_texture.frag"),
+            include_str!("grid.frag"),
         )
         .unwrap();
 
@@ -174,6 +174,19 @@ impl Assets {
     }
 }
 
+struct BorderGridSettings {
+    enabled: bool,
+    line_width: f32,
+}
+impl Default for BorderGridSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            line_width: 0.08,
+        }
+    }
+}
+
 pub enum Operation {
     Load,
     LoadLast,
@@ -189,8 +202,9 @@ pub struct GameOfLifeRunner {
     pending_operations: Vec<Operation>,
     grid: SwapItem<Texture2D>,
     zoom: Vector3<f32>, // (x, y, zoom level)
+    border_grid_settings: BorderGridSettings,
     paused: bool,
-    grid_size: GridSize,
+    cell_grid_size: CellGridSize,
     time_since_last_frame: f64,
     target_frame_rate: f64,
     simulation_frame_counter: FrameCounter,
@@ -201,18 +215,19 @@ pub struct GameOfLifeRunner {
 impl GameOfLifeRunner {
     pub fn new(context: &Context, window_size: PhysicalSize<u32>) -> Self {
         let grid_texture = Self::make_grid_texture(
-            GridSize::DEFAULT_SIZE,
+            CellGridSize::DEFAULT_SIZE,
             context,
-            Self::generate_random_grid_data(GridSize::DEFAULT_SIZE),
+            Self::generate_random_grid_data(CellGridSize::DEFAULT_SIZE),
         );
 
         Self {
             pending_operations: Vec::new(),
             grid: grid_texture,
             zoom: vec3(0., 0., 1.),
+            border_grid_settings: BorderGridSettings::default(),
             time_since_last_frame: 0.,
             target_frame_rate: 10.,
-            grid_size: GridSize::default(),
+            cell_grid_size: CellGridSize::default(),
             load_save_state: LoadSaveState::default(),
             paused: false,
             simulation_frame_counter: FrameCounter::default(),
@@ -269,8 +284,8 @@ impl GameOfLifeRunner {
         let x_tex_normal = (x_window / f64::from(self.zoom.z)) + f64::from(self.zoom.x);
         let y_tex_normal = (y_window / f64::from(self.zoom.z)) + f64::from(self.zoom.y);
 
-        let gsx = self.grid_size.current.x as f32;
-        let gsy = self.grid_size.current.y as f32;
+        let gsx = self.cell_grid_size.current.x as f32;
+        let gsy = self.cell_grid_size.current.y as f32;
         #[expect(clippy::cast_possible_truncation)]
         let x_tex = ((-x_tex_normal).mul_add(f64::from(gsx), f64::from(gsx)) / 2.) as i32;
         #[expect(clippy::cast_possible_truncation)]
@@ -311,50 +326,51 @@ impl GameOfLifeRunner {
 
         // make a new Vec the the size of the new grid
         let mut new_grid_data: Vec<u8> = Vec::with_capacity(
-            (self.grid_size.configured.x * self.grid_size.configured.y) as usize,
+            (self.cell_grid_size.configured.x * self.cell_grid_size.configured.y) as usize,
         );
 
         // put old data into the new one
         // the Vec represents the grid linewise from the top left
-        for y in 0..self.grid_size.configured.y {
-            for x in 0..self.grid_size.configured.x {
-                if x >= self.grid_size.current.x || y >= self.grid_size.current.y {
+        for y in 0..self.cell_grid_size.configured.y {
+            for x in 0..self.cell_grid_size.configured.x {
+                if x >= self.cell_grid_size.current.x || y >= self.cell_grid_size.current.y {
                     // we're outside the old grid, so set it to not alive
                     new_grid_data.push(0);
                 } else {
                     // the width of one line * the line below the current one + how far to the
                     // right in the next line we are
-                    let pos = self.grid_size.current.x * y + x;
+                    let pos = self.cell_grid_size.current.x * y + x;
                     new_grid_data.push(raw_data[pos as usize]);
                 }
             }
         }
 
-        let texture = Self::make_grid_texture(self.grid_size.configured, context, new_grid_data);
+        let texture =
+            Self::make_grid_texture(self.cell_grid_size.configured, context, new_grid_data);
 
-        self.grid_size.current = self.grid_size.configured;
+        self.cell_grid_size.current = self.cell_grid_size.configured;
         self.grid = texture;
     }
 
     fn window_resize_adjust(&mut self, new_window_size: PhysicalSize<u32>, context: &Context) {
         let ratio_x =
-            f64::from(self.grid_size.current.x) / f64::from(self.current_window_size.width);
+            f64::from(self.cell_grid_size.current.x) / f64::from(self.current_window_size.width);
         let ratio_y =
-            f64::from(self.grid_size.current.y) / f64::from(self.current_window_size.height);
+            f64::from(self.cell_grid_size.current.y) / f64::from(self.current_window_size.height);
         let new_grid_size = Vector2 {
             #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             x: (ratio_x * f64::from(new_window_size.width)).floor() as u32,
             #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             y: (ratio_y * f64::from(new_window_size.height)).floor() as u32,
         };
-        if self.grid_size.current != new_grid_size {
+        if self.cell_grid_size.current != new_grid_size {
             self.current_window_size = PhysicalSize {
                 #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 width: (f64::from(new_grid_size.x) / ratio_x) as u32,
                 #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 height: (f64::from(new_grid_size.y) / ratio_y) as u32,
             };
-            self.grid_size.configured = new_grid_size;
+            self.cell_grid_size.configured = new_grid_size;
             self.apply_configured_grid_size(context);
         }
     }
@@ -382,7 +398,7 @@ impl GameOfLifeRunner {
 
         let current_state: Vec<u8> = self.grid.get_active_mut().as_color_target(None).read();
 
-        let num_cells = self.grid_size.current.x * self.grid_size.current.y;
+        let num_cells = self.cell_grid_size.current.x * self.cell_grid_size.current.y;
 
         let mut bitified_state: Vec<u8> = Vec::new();
         let mut curr_u8 = 0u8;
@@ -403,8 +419,8 @@ impl GameOfLifeRunner {
         }
         bitified_state.push(curr_u8);
 
-        file.write_all(&self.grid_size.current.x.to_be_bytes())?;
-        file.write_all(&self.grid_size.current.y.to_be_bytes())?;
+        file.write_all(&self.cell_grid_size.current.x.to_be_bytes())?;
+        file.write_all(&self.cell_grid_size.current.y.to_be_bytes())?;
 
         file.write_all(bitified_state.as_slice())?;
 
@@ -454,8 +470,8 @@ impl GameOfLifeRunner {
 
         let size = vec2(width, height);
         self.grid = Self::make_grid_texture(size, context, data);
-        self.grid_size.current = size;
-        self.grid_size.configured = size;
+        self.cell_grid_size.current = size;
+        self.cell_grid_size.configured = size;
 
         self.paused = true;
 
@@ -487,10 +503,26 @@ impl GameOfLifeRunner {
                         .zoom_program
                         .use_texture("conway", self.grid.get_active_mut());
                     self.assets.zoom_program.use_uniform("zoom", self.zoom);
+                    self.assets.zoom_program.use_uniform(
+                        "draw_grid",
+                        i8::from(
+                            self.border_grid_settings.enabled
+                                && f64::from(self.current_window_size.width)
+                                    / (f64::from(self.cell_grid_size.current.x)
+                                        / f64::from(self.zoom.z))
+                                    >= 10.,
+                        ),
+                    );
+                    self.assets
+                        .zoom_program
+                        .use_uniform("line_width", self.border_grid_settings.line_width);
+                    self.assets
+                        .zoom_program
+                        .use_uniform("texture_size", self.cell_grid_size.current);
                     // self.zoom_program
                     //     .use_uniform("time", frame_input.accumulated_time as f32 / 1000.);
                     self.assets
-                        .conway_program
+                        .zoom_program
                         .use_vertex_attribute("uv", &self.assets.fullscreen_quad_uvs);
 
                     self.assets.zoom_program.draw_arrays(
@@ -544,7 +576,7 @@ impl GameOfLifeRunner {
                 self.assets.conway_program.use_texture("conway", active);
                 self.assets
                     .conway_program
-                    .use_uniform("texture_size", self.grid_size.current);
+                    .use_uniform("texture_size", self.cell_grid_size.current);
 
                 self.assets.conway_program.draw_arrays(
                     RenderStates::default(),
@@ -604,7 +636,9 @@ impl GameOfLifeRunner {
                 Operation::RerandomiseGrid => {
                     self.grid
                         .get_active_mut()
-                        .fill(&Self::generate_random_grid_data(self.grid_size.current));
+                        .fill(&Self::generate_random_grid_data(
+                            self.cell_grid_size.current,
+                        ));
                     self.update_simulation();
                     self.time_since_last_frame = 0.;
                 }
@@ -612,7 +646,7 @@ impl GameOfLifeRunner {
                 Operation::ClearGrid => {
                     self.grid
                         .get_active_mut()
-                        .fill(&Self::generate_empty_grid_data(self.grid_size.current));
+                        .fill(&Self::generate_empty_grid_data(self.cell_grid_size.current));
                 }
 
                 Operation::WindowResizeAdjust(new_size) => {
@@ -734,16 +768,25 @@ impl GameOfLifeRunner {
                             .text("Target Framerate"),
                     );
                     ui.add(
-                        Slider::new(&mut self.grid_size.configured.x, 1..=1000)
+                        Slider::new(&mut self.border_grid_settings.line_width, 0.05..=0.2)
+                            .clamping(SliderClamping::Edits)
+                            .text("Grid Line Width"),
+                    );
+                    ui.add(Checkbox::new(
+                        &mut self.border_grid_settings.enabled,
+                        "Enable Grid",
+                    ));
+                    ui.add(
+                        Slider::new(&mut self.cell_grid_size.configured.x, 1..=1000)
                             .clamping(SliderClamping::Never)
-                            .text("Grid width"),
+                            .text("Cell Grid width"),
                     );
                     ui.add(
-                        Slider::new(&mut self.grid_size.configured.y, 1..=1000)
+                        Slider::new(&mut self.cell_grid_size.configured.y, 1..=1000)
                             .clamping(SliderClamping::Never)
-                            .text("Grid height"),
+                            .text("Cell Grid height"),
                     );
-                    if ui.add(Button::new("Apply Grid Size")).clicked() {
+                    if ui.add(Button::new("Apply Cell Grid Size")).clicked() {
                         self.pending_operations.push(Operation::ApplyGridSize);
                     }
 
